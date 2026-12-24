@@ -31,7 +31,7 @@ The warehouse and Power BI report cover `2,260,668` LendingClub loans originated
 | ---: | ---: | ---: | ---: |
 | 19.98% | 64.03% | 2.58% | $2.48B |
 
-Expected Loss is computed on matured funded volume (Matured Funded × Matured Default Rate × LGD), not on the `$34.00B` total funded volume. With PostgreSQL unavailable, Matured Funded is estimated at `~$19.40B` (`$500.55M` Matured Net Profit ÷ `2.58%` Matured ROI).
+Expected Loss is computed on matured funded volume (Matured Funded × Matured Default Rate × LGD), not on the `$34.00B` total funded volume. Matured Funded is estimated at `~$19.40B` (`$500.55M` Matured Net Profit ÷ `2.58%` Matured ROI).
 
 ### Risk Segmentation
 
