@@ -21,6 +21,38 @@ Consumer credit portfolios fail quietly when origination quality is judged on vo
 
 The LendingClub extract stays local. It is larger than 1.5 GB and is excluded from Git. Only the dimensional model, the KPI contract, and the BI definitions are versioned.
 
+## Executive Findings & Key Portfolio Metrics
+
+The warehouse and Power BI report cover `2,260,668` LendingClub loans originated from `2007–2018Q4`, including `1,348,099` matured loans and `$34.00B` in total funded volume. The matured portfolio is evaluated using the shared Fully Paid, Charged Off, and Default status definition.
+
+### Baseline Matured Portfolio (0.0% Shock)
+
+| Matured Default Rate | LGD | Matured ROI | Matured Expected Loss |
+| ---: | ---: | ---: | ---: |
+| 19.98% | 64.03% | 2.58% | $2.48B |
+
+### Risk Segmentation
+
+Loan counts below cover the full portfolio; risk and return rates are weighted matured metrics.
+
+| Risk segment | Loans | Matured Default Rate | LGD | Matured ROI |
+| --- | ---: | ---: | ---: | ---: |
+| Prime (A–B) | 1,096,584 | 10.64% | 56.29% | 5.20% |
+| Near-Prime (C–D) | 974,477 | 25.18% | 64.00% | 1.61% |
+| Subprime (E–G) | 189,607 | 40.80% | 70.90% | -3.10% |
+
+### Statistical Validation
+
+The `src/risk_stats.py` chi-square test across `1,348,099` matured loans confirms that risk tier significantly discriminates default (`p < 0.001`, Cramér's V = `0.245`).
+
+### Vintage Cohort Integrity
+
+The warehouse vintage matrix contains `161` strictly monotonic cohorts and `9,821` cohort × months-on-book rows, representing `2.23M` initial cohort loans. Cumulative default reaches `5.13%` at MOB 12, `9.53%` at MOB 24, and `11.44%` at MOB 36; cumulative loss reaches `7.66%` at MOB 36.
+
+### What-If Stress Scenario
+
+At a `+25.0%` Default Rate Shock and `+10.0%` LGD Shock, Stressed Default Rate rises to `24.98%` and Stressed LGD to `70.43%`. Expected Loss increases from `$2.48B` to `$3.41B`, while Projected ROI falls from `2.58%` to `-2.22%`, pushing Grade C into negative ROI.
+
 ## Architecture & Tech Stack
 
 | Layer | Responsibility | Stack |
@@ -47,6 +79,32 @@ PostgreSQL 16 (Docker)              Kimball star schema
 
 `src/config.py` is the only configuration entry point. Pydantic Settings reads `.env` and builds a `postgresql+psycopg` SQLAlchemy URI.
 
+## Power BI Dashboard & Semantic Model
+
+### 1. Executive Portfolio Overview
+
+Portfolio scale, matured risk and return, and headline exposure metrics provide an executive view of the historical book.
+
+![Executive Portfolio Overview](docs/screenshots/01_executive_overview.png)
+
+### 2. Vintage Cohort Analysis (MOB 0–60)
+
+Quarterly cohort curves show cumulative defaults and loss by months on book, making deterioration visible as vintages mature.
+
+![Vintage Cohort Analysis](docs/screenshots/02_vintage_cohort_analysis.png)
+
+### 3. Borrower Risk Profile & What-If Stress Simulator
+
+Fact-backed visuals support RLS across `Regional_Analyst`, `Prime_Portfolio_Manager`, and `Subprime_Portfolio_Manager`; the unsegmented `vw_borrower_risk_profile` view is excluded to avoid exposing data outside the secured grain.
+
+![Borrower Risk Profile and What-If Stress Simulator](docs/screenshots/03_stress_testing_rls.png)
+
+### 4. Kimball Star Schema & Semantic Model
+
+The model uses active `issue_date_key` and inactive `last_pymnt_date_key` role-playing date relationships, with hidden `risk_segment_order` / `income_tier_order` sort keys, an isolated pre-aggregated `vw_vintage_cohort_matrix`, a dedicated `_Measures` table, and disconnected What-If parameter tables.
+
+![Kimball Star Schema Model](docs/screenshots/04_star_schema_model.png)
+
 ## Repository Structure
 
 ```text
@@ -65,11 +123,15 @@ credit-risk-vintage-analytics/
 │   ├── etl_load.py                  # idempotent load with Pydantic contracts
 │   └── risk_stats.py                # cohort loss and vintage statistics
 ├── powerbi/
+│   ├── Credit_Risk_Analytics.pbix   # executive Power BI dashboard and semantic model
 │   └── dax_measures.md              # DAX, What-If, and RLS semantic layer
 ├── docs/
 │   ├── data_dictionary.md           # grain, keys, and KPI definitions
 │   └── screenshots/
-│       └── .gitkeep
+│       ├── 01_executive_overview.png
+│       ├── 02_vintage_cohort_analysis.png
+│       ├── 03_stress_testing_rls.png
+│       └── 04_star_schema_model.png
 ├── tests/
 │   ├── __init__.py
 │   └── test_data_integrity.py       # grain, contracts, and vintage consistency
@@ -129,7 +191,9 @@ On macOS or Linux, replace the copy and activation lines with `cp .env.example .
 - [x] **Phase 3: Idempotent ETL & Pydantic Validation [Completed]** — Polars extract, loan-level contracts, and a repeatable load into `credit_risk_dw`.
 - [x] **Phase 4: KPI Views & Vintage Cohort SQL [Completed]** — Default Rate, Charge-Off, LGD, ROI, and the quarterly vintage matrix in `sql/02_kpi_views.sql` and `sql/03_vintage_analysis.sql`.
 - [x] **Phase 5A: Statistical Testing & Power BI Semantic Layer [Completed]** — SciPy hypothesis tests, automated PostgreSQL integrity tests, the star-schema data dictionary, DAX measures, What-If scenarios, and RLS definitions.
-- [ ] **Phase 5B: Power BI Dashboard Build** — Assemble and validate the interactive report pages and visuals in Power BI Desktop.
+- [x] **Phase 5B: Power BI Executive Dashboard, What-If & RLS [Completed]** — Publish-ready executive report pages, stress simulator, RLS-aware visuals, and the documented Kimball semantic model.
+
+All implementation phases are complete.
 
 ## Phase 5A: Statistical Findings
 
