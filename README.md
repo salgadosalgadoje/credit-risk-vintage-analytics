@@ -11,7 +11,7 @@ End-to-end credit risk analytics for consumer origination: a Kimball star schema
 
 ## Executive Overview & Business Problem
 
-Consumer credit portfolios fail quietly when origination quality is judged on volume and coupon, and loss is measured only after the fact. This pipeline converts more than 2.2 million historical LendingClub loans (`2007–2018Q4`) into a governed warehouse so risk and finance can answer four questions on the same grain:
+Consumer credit portfolios fail quietly when origination quality is judged on volume and coupon, and loss is measured only after the fact. This pipeline converts more than 2.2 million historical LendingClub loans (`2007–2018Q4`) into a governed warehouse so risk and finance can answer five questions on the same grain:
 
 - **Origination quality.** Which grades, terms, and vintages entered the book, and at what exposure.
 - **Default Rate / Charge-Off.** How often a cohort reaches default or charge-off as months on book increase.
@@ -31,6 +31,8 @@ The warehouse and Power BI report cover `2,260,668` LendingClub loans originated
 | ---: | ---: | ---: | ---: |
 | 19.98% | 64.03% | 2.58% | $2.48B |
 
+Expected Loss is computed on matured funded volume (Matured Funded × Matured Default Rate × LGD), not on the `$34.00B` total funded volume. With PostgreSQL unavailable, Matured Funded is estimated at `~$19.40B` (`$500.55M` Matured Net Profit ÷ `2.58%` Matured ROI).
+
 ### Risk Segmentation
 
 Loan counts below cover the full portfolio; risk and return rates are weighted matured metrics.
@@ -43,7 +45,9 @@ Loan counts below cover the full portfolio; risk and return rates are weighted m
 
 ### Statistical Validation
 
-The `src/risk_stats.py` chi-square test across `1,348,099` matured loans confirms that risk tier significantly discriminates default (`p < 0.001`, Cramér's V = `0.245`).
+The [src/risk_stats.py](src/risk_stats.py) chi-square test across `1,348,099` matured loans confirms that risk tier significantly discriminates default (`p < 0.001`, Cramér's V = `0.245`).
+
+The script also implements Welch's t-test and Mann–Whitney U for defaults versus fully paid loans, one-way ANOVA and Kruskal–Wallis tests across grades A–G, and 95% Wilson confidence intervals for matured default rates by risk segment.
 
 ### Vintage Cohort Integrity
 
@@ -77,9 +81,11 @@ PostgreSQL 16 (Docker)              Kimball star schema
                 └── Power BI        DAX measures, What-If, RLS
 ```
 
-`src/config.py` is the only configuration entry point. Pydantic Settings reads `.env` and builds a `postgresql+psycopg` SQLAlchemy URI.
+[`src/config.py`](src/config.py) is the only configuration entry point. Pydantic Settings reads `.env` and builds a `postgresql+psycopg` SQLAlchemy URI.
 
 ## Power BI Dashboard & Semantic Model
+
+The interactive report is in [powerbi/Credit_Risk_Analytics.pbix](powerbi/Credit_Risk_Analytics.pbix); its DAX measures, What-If parameters, and RLS definitions are documented in [powerbi/dax_measures.md](powerbi/dax_measures.md).
 
 ### 1. Executive Portfolio Overview
 
@@ -137,21 +143,26 @@ credit-risk-vintage-analytics/
 │   └── test_data_integrity.py       # grain, contracts, and vintage consistency
 ├── .env.example                     # PostgreSQL and raw-path contract
 ├── .gitignore                       # blocks .env, the raw extract, and local caches
+├── .gitattributes                   # routes the Power BI workbook through Git LFS
 ├── docker-compose.yml               # PostgreSQL 16 with a persistent volume
+├── LICENSE                          # MIT License
 ├── requirements.txt
 └── README.md
 ```
 
 ## Quickstart Guide (Local Setup)
 
-Requirements: Git, Docker, and Python 3.11 or newer.
+Requirements: Git, Git LFS, Docker, Python 3.11 or newer, and Power BI Desktop for the final step.
 
 1. Clone the repository and enter it.
 
    ```powershell
    git clone https://github.com/salgadosalgadoje/credit-risk-vintage-analytics.git
    cd credit-risk-vintage-analytics
+   git lfs pull
    ```
+
+   `powerbi/Credit_Risk_Analytics.pbix` is tracked with Git LFS. Without Git LFS, the checkout contains a small pointer file instead of the Power BI workbook.
 
 2. Create the local environment file from the template. Set a real PostgreSQL password and `KAGGLE_API_TOKEN` (from [Kaggle API settings](https://www.kaggle.com/settings/api)) before the first download.
 
@@ -182,15 +193,55 @@ Requirements: Git, Docker, and Python 3.11 or newer.
 
    The CSV stays on disk only. `.gitignore` ignores `data/raw/*` and keeps `data/raw/.gitkeep`.
 
-On macOS or Linux, replace the copy and activation lines with `cp .env.example .env` and `source .venv/bin/activate`.
+6. Apply the star-schema DDL to the `credit_risk_dw` database in the `postgres` Compose service.
+
+   ```powershell
+   Get-Content -Raw -Encoding UTF8 .\sql\01_ddl_star_schema.sql | docker compose exec -T postgres sh -c 'psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
+   ```
+
+7. Load the downloaded CSV into the warehouse. The ETL load is idempotent.
+
+   ```powershell
+   python -m src.etl_load
+   ```
+
+8. Create the analytical KPI views and the vintage cohort matrix.
+
+   ```powershell
+   Get-Content -Raw -Encoding UTF8 .\sql\02_kpi_views.sql | docker compose exec -T postgres sh -c 'psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
+   Get-Content -Raw -Encoding UTF8 .\sql\03_vintage_analysis.sql | docker compose exec -T postgres sh -c 'psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
+   ```
+
+9. Run the statistical report and the automated integrity tests.
+
+   ```powershell
+   python -m src.risk_stats
+   pytest -v
+   ```
+
+10. Open the Power BI report in Power BI Desktop.
+
+   ```powershell
+   Start-Process .\powerbi\Credit_Risk_Analytics.pbix
+   ```
+
+   The report uses Import mode and opens with its embedded snapshot once the workbook has been fetched through Git LFS. Select **Refresh** in Power BI Desktop to reload data from the local `credit_risk_dw` instance. Power BI Desktop is Windows-only; macOS/Linux users need a Windows environment to open the report.
+
+On macOS or Linux, replace the copy and activation commands with `cp .env.example .env` and `source .venv/bin/activate`. For each SQL file above, feed the file to `psql` through the Compose service using bash redirection; for example:
+
+```bash
+docker compose exec -T postgres sh -c 'psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"' < sql/01_ddl_star_schema.sql
+```
+
+Use the same command with `sql/02_kpi_views.sql` and `sql/03_vintage_analysis.sql` for step 8.
 
 ## Implementation Roadmap
 
 - [x] **Phase 1: Infrastructure & Data Governance [Completed]** — Dockerized PostgreSQL 16, secret and raw-data git rules, Pydantic settings, and the project scaffold.
-- [x] **Phase 2: Kimball Star Schema DDL [Completed]** — conformed dimensions and the loan-performance fact in `sql/01_ddl_star_schema.sql`.
+- [x] **Phase 2: Kimball Star Schema DDL [Completed]** — conformed dimensions and the loan-performance fact in [sql/01_ddl_star_schema.sql](sql/01_ddl_star_schema.sql).
 - [x] **Phase 3: Idempotent ETL & Pydantic Validation [Completed]** — Polars extract, loan-level contracts, and a repeatable load into `credit_risk_dw`.
-- [x] **Phase 4: KPI Views & Vintage Cohort SQL [Completed]** — Default Rate, Charge-Off, LGD, ROI, and the quarterly vintage matrix in `sql/02_kpi_views.sql` and `sql/03_vintage_analysis.sql`.
-- [x] **Phase 5A: Statistical Testing & Power BI Semantic Layer [Completed]** — SciPy hypothesis tests, automated PostgreSQL integrity tests, the star-schema data dictionary, DAX measures, What-If scenarios, and RLS definitions.
+- [x] **Phase 4: KPI Views & Vintage Cohort SQL [Completed]** — Default Rate, Charge-Off, LGD, ROI, and the quarterly vintage matrix in [sql/02_kpi_views.sql](sql/02_kpi_views.sql) and [sql/03_vintage_analysis.sql](sql/03_vintage_analysis.sql).
+- [x] **Phase 5A: Statistical Testing & Power BI Semantic Layer [Completed]** — SciPy hypothesis tests, automated PostgreSQL integrity tests, the [docs/data_dictionary.md](docs/data_dictionary.md), DAX measures, What-If scenarios, and RLS definitions.
 - [x] **Phase 5B: Power BI Executive Dashboard, What-If & RLS [Completed]** — Publish-ready executive report pages, stress simulator, RLS-aware visuals, and the documented Kimball semantic model.
 
 All implementation phases are complete.
@@ -204,4 +255,8 @@ The following results are from the deployed warehouse (`2,260,668` total loans) 
 - **Loss severity also rises by segment:** portfolio LGD is Prime `56.29%`, Near-Prime `64.00%`, and Subprime `70.90%`.
 - **The tested distributions differ across outcomes and grades:** Welch/Mann–Whitney comparisons of FICO, DTI, and interest rate between defaults and fully paid loans, and ANOVA/Kruskal–Wallis comparisons of DTI and interest rate across grades A–G, all return `p < 0.001`.
 
-Run the statistical report with `python -m src.risk_stats`. Run the PostgreSQL 16 integration suite with `pytest -v`; it checks the deployed schema, loan volume and ranges, segment risk ordering, vintage monotonicity, and the statistical report's p-values and Wilson intervals.
+Run the statistical report with `python -m src.risk_stats`. Run the PostgreSQL 16 integration suite with `pytest -v`; [tests/test_data_integrity.py](tests/test_data_integrity.py) checks the deployed schema, loan volume and ranges, segment risk ordering, vintage monotonicity, and the statistical report's p-values and Wilson intervals.
+
+## License
+
+This project is licensed under the [MIT License](LICENSE).
